@@ -7,6 +7,7 @@ from io import StringIO
 from pathlib import Path
 from typing import Iterator
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -67,6 +68,14 @@ ALIASES = {
 }
 
 
+def show_table(data: pd.DataFrame) -> None:
+    """Show a dataframe full width on both old and new Streamlit versions."""
+    try:
+        st.dataframe(data, width="stretch")
+    except TypeError:
+        st.dataframe(data, use_container_width=True)
+
+
 def connect_database() -> sqlite3.Connection:
     return sqlite3.connect(DATABASE_PATH)
 
@@ -105,6 +114,8 @@ def normalize_column_name(value: object) -> str:
 
 
 def prepare_csv(uploaded_file: object) -> tuple[pd.DataFrame, pd.Series]:
+    # Always read the uploaded file from the beginning (Streamlit reruns the script).
+    uploaded_file.seek(0)
     frame = pd.read_csv(uploaded_file, dtype="string")
     frame.columns = [normalize_column_name(column) for column in frame.columns]
 
@@ -139,8 +150,13 @@ def prepare_csv(uploaded_file: object) -> tuple[pd.DataFrame, pd.Series]:
         if column not in frame.columns:
             frame[column] = pd.NA
 
+    # FIX: convert to plain float64 so filling with a float median never fails
+    # (a nullable Int64 column cannot hold a value like 21.5).
     for column in NUMERIC_COLUMNS:
-        frame[column] = pd.to_numeric(frame[column], errors="coerce")
+        converted = pd.to_numeric(frame[column], errors="coerce")
+        frame[column] = pd.Series(
+            converted.to_numpy(dtype="float64", na_value=np.nan), index=frame.index
+        )
 
     for column in CATEGORICAL_COLUMNS:
         frame[column] = frame[column].astype("string").str.strip()
@@ -257,7 +273,7 @@ def show_dataset_information(frame: pd.DataFrame) -> None:
 def show_analysis(frame: pd.DataFrame) -> None:
     st.subheader("NumPy and pandas analysis")
     st.caption("First 10 student records")
-    st.dataframe(frame.head(10), use_container_width=True)
+    show_table(frame.head(10))
     with st.expander("Dataset information"):
         show_dataset_information(frame)
         st.caption("Missing values in the imported CSV are imputed before analysis.")
@@ -300,9 +316,11 @@ def show_dashboard(frame: pd.DataFrame) -> None:
     metric_columns[3].metric("Average study hours", f"{filtered['hours_studied'].mean():.2f}")
 
     filtered = filtered.copy()
+    # FIX: left-closed bins so 49.5 is "Needs improvement" and 69.5 is "Average".
     filtered["performance_category"] = pd.cut(
         filtered["exam_score"],
-        bins=[-np.inf, 49, 69, 79, np.inf],
+        bins=[-np.inf, 50, 70, 80, np.inf],
+        right=False,
         labels=["Needs improvement (<50)", "Average (50-69)", "Good (70-79)", "Excellent (80+)"],
     )
     chart_columns = st.columns(2)
@@ -316,7 +334,9 @@ def show_dashboard(frame: pd.DataFrame) -> None:
     chart_columns[0].pyplot(figure)
     plt.close(figure)
 
+    # FIX: drop empty categories so the pie chart has no zero-size slices.
     category_counts = filtered["performance_category"].value_counts(sort=False)
+    category_counts = category_counts[category_counts > 0]
     figure, axis = plt.subplots()
     axis.pie(
         category_counts.values,
@@ -369,8 +389,10 @@ def render_update_form(frame: pd.DataFrame) -> None:
     student_ids = frame["student_id"].astype(str).tolist()
     selected_id = st.selectbox("Student ID to update", student_ids, key="update_student_id")
     student = frame.loc[frame["student_id"].astype(str) == selected_id].iloc[0]
-    with st.form("update_student_form"):
-        fields = render_student_fields(student, "update")
+    # FIX: include the student ID in the form and widget keys so the fields
+    # refresh with the selected student's values instead of the previous one's.
+    with st.form(f"update_student_form_{selected_id}"):
+        fields = render_student_fields(student, f"update_{selected_id}")
         submitted = st.form_submit_button("Save changes")
 
     if submitted:
@@ -388,9 +410,9 @@ def render_database_tools(frame: pd.DataFrame) -> None:
         if matches.empty:
             st.info(f"No student found with ID '{search_id.strip()}'.")
         else:
-            st.dataframe(matches, use_container_width=True)
+            show_table(matches)
 
-    st.dataframe(frame, use_container_width=True)
+    show_table(frame)
     if frame.empty:
         st.info("Import the CSV before using student record management.")
         return
@@ -441,10 +463,7 @@ def main() -> None:
     if prepared_frame is not None:
         if missing_values is not None:
             st.markdown("**Missing values found in the uploaded CSV**")
-            st.dataframe(
-                missing_values.rename("Missing values").to_frame(),
-                use_container_width=True,
-            )
+            show_table(missing_values.rename("Missing values").to_frame())
         show_analysis(prepared_frame)
     elif students.empty:
         st.info("Upload the provided CSV in the sidebar to preview, analyze, and import student records.")
