@@ -7,6 +7,7 @@ from io import StringIO
 from pathlib import Path
 from typing import Iterator
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -101,6 +102,10 @@ def initialize_database() -> None:
             data_type = "REAL" if column in NUMERIC_COLUMNS else "TEXT"
             definitions.append(f"{column} {data_type}")
     with database_session() as connection:
+        # If an old database has a different table layout, rebuild the table
+        existing = [row[1] for row in connection.execute("PRAGMA table_info(students)")]
+        if existing and existing != STUDENT_COLUMNS:
+            connection.execute("DROP TABLE students")
         connection.execute(
             f"CREATE TABLE IF NOT EXISTS students ({', '.join(definitions)})"
         )
@@ -194,10 +199,14 @@ def import_records(frame: pd.DataFrame) -> None:
 
 def read_students() -> pd.DataFrame:
     with database_session() as connection:
-        return pd.read_sql_query(
+        frame = pd.read_sql_query(
             f"SELECT {', '.join(STUDENT_COLUMNS)} FROM students ORDER BY student_id",
             connection,
         )
+    # Old or manually edited databases may hold text in numeric columns
+    for column in NUMERIC_COLUMNS:
+        frame[column] = pd.to_numeric(frame[column], errors="coerce")
+    return frame
 
 
 def next_student_id(frame: pd.DataFrame) -> str:
@@ -277,8 +286,12 @@ def show_analysis(frame: pd.DataFrame) -> None:
         show_dataset_information(frame)
         st.caption("Missing values in the imported CSV are imputed before analysis.")
 
-    scores = frame["exam_score"].to_numpy(dtype=float)
-    study_hours = frame["hours_studied"].to_numpy(dtype=float)
+    scores = pd.to_numeric(frame["exam_score"], errors="coerce").dropna().to_numpy(dtype=float)
+    study_hours = pd.to_numeric(frame["hours_studied"], errors="coerce").dropna().to_numpy(dtype=float)
+    if len(scores) == 0 or len(study_hours) == 0:
+        st.warning("No valid numeric exam scores or study hours found in the data.")
+        return
+
     col1, col2, col3 = st.columns(3)
     col1.metric("Exam score mean", f"{np.mean(scores):.2f}")
     col2.metric("Exam score median", f"{np.median(scores):.2f}")
@@ -291,6 +304,17 @@ def show_analysis(frame: pd.DataFrame) -> None:
 
 def show_dashboard(frame: pd.DataFrame) -> None:
     st.subheader("Performance dashboard")
+
+    # Skip rows whose key numbers are not usable, so charts never crash
+    usable = frame.dropna(subset=REQUIRED_NUMERIC_COLUMNS)
+    skipped = len(frame) - len(usable)
+    if skipped:
+        st.caption(f"{skipped} record(s) with invalid exam score, study hours or attendance are skipped in the dashboard.")
+    if usable.empty:
+        st.info("No records with valid numeric data to show.")
+        return
+    frame = usable
+
     filter_columns = [
         ("gender", "Gender"),
         ("parental_involvement", "Parental involvement"),
@@ -402,83 +426,3 @@ def render_update_form(frame: pd.DataFrame) -> None:
 
     if submitted:
         values = (selected_id,) + tuple(fields[column] for column in STUDENT_COLUMNS[1:])
-        update_student(selected_id, values)
-        st.success(f"Student '{selected_id}' updated.")
-        st.rerun()
-
-
-def render_database_tools(frame: pd.DataFrame) -> None:
-    st.subheader("SQLite student records")
-    search_id = st.text_input("Search by student ID", key="search_student_id")
-    if search_id.strip():
-        matches = frame[frame["student_id"].astype(str) == search_id.strip()]
-        if matches.empty:
-            st.info(f"No student found with ID '{search_id.strip()}'.")
-        else:
-            show_table(matches)
-
-    show_table(frame)
-    if frame.empty:
-        st.info("Import the CSV before using student record management.")
-        return
-
-    add_tab, update_tab, delete_tab = st.tabs(["Create", "Update", "Delete"])
-    with add_tab:
-        render_add_form(frame)
-    with update_tab:
-        render_update_form(frame)
-    with delete_tab:
-        selected_id = st.selectbox(
-            "Student ID to delete", frame["student_id"].astype(str).tolist(), key="delete_student_id"
-        )
-        confirm = st.checkbox(f"Confirm deletion of student '{selected_id}'")
-        if st.button("Delete student", disabled=not confirm):
-            delete_student(selected_id)
-            st.success(f"Student '{selected_id}' deleted.")
-            st.rerun()
-
-
-def main() -> None:
-    st.set_page_config(page_title="Student Performance Analytics", layout="wide")
-    st.title("Student Performance Analytics and Management System")
-    initialize_database()
-
-    with st.sidebar:
-        st.header("CSV dataset")
-        uploaded_file = st.file_uploader("Upload the provided student CSV", type=["csv"])
-        prepared_frame: pd.DataFrame | None = None
-        missing_values: pd.Series | None = None
-        if uploaded_file is not None:
-            try:
-                prepared_frame, missing_values = prepare_csv(uploaded_file)
-            except (ValueError, pd.errors.ParserError, pd.errors.EmptyDataError, UnicodeDecodeError) as error:
-                st.error(f"Could not load the CSV: {error}")
-            else:
-                st.success(f"Loaded {len(prepared_frame)} student records.")
-                if st.button("Import CSV to database (replace existing records)"):
-                    try:
-                        import_records(prepared_frame)
-                    except sqlite3.Error as error:
-                        st.error(f"Database import failed: {error}")
-                    else:
-                        st.success("CSV records imported into SQLite.")
-                        st.rerun()
-
-    students = read_students()
-    if prepared_frame is not None:
-        if missing_values is not None:
-            st.markdown("**Missing values found in the uploaded CSV**")
-            show_table(missing_values.rename("Missing values").to_frame())
-        show_analysis(prepared_frame)
-    elif students.empty:
-        st.info("Upload the provided CSV in the sidebar to preview, analyze, and import student records.")
-    else:
-        show_analysis(students)
-
-    if not students.empty:
-        show_dashboard(students)
-    render_database_tools(students)
-
-
-if __name__ == "__main__":
-    main()
