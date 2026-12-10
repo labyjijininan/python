@@ -7,7 +7,6 @@ from io import StringIO
 from pathlib import Path
 from typing import Iterator
 
-
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -309,7 +308,10 @@ def show_dashboard(frame: pd.DataFrame) -> None:
     usable = frame.dropna(subset=REQUIRED_NUMERIC_COLUMNS)
     skipped = len(frame) - len(usable)
     if skipped:
-        st.caption(f"{skipped} record(s) with invalid exam score, study hours or attendance are skipped in the dashboard.")
+        st.caption(
+            f"{skipped} record(s) with invalid exam score, study hours or attendance "
+            "are skipped in the dashboard."
+        )
     if usable.empty:
         st.info("No records with valid numeric data to show.")
         return
@@ -350,48 +352,37 @@ def show_dashboard(frame: pd.DataFrame) -> None:
     filtered["performance_category"] = pd.cut(
         filtered["exam_score"],
         bins=[-np.inf, 50, 70, 80, np.inf],
-        labels=["Needs improvement (<50)", "Average (50-69)", "Good (70-79)", "Excellent (80+)"],
+        labels=["1 Needs improvement (<50)", "2 Average (50-69)", "3 Good (70-79)", "4 Excellent (80+)"],
         right=False,
     )
+
+    # Row 1: average score by gender and students per performance category
     chart_columns = st.columns(2)
 
-    gender_scores = filtered.groupby("gender", dropna=False)["exam_score"].mean()
-    figure, axis = plt.subplots()
-    gender_scores.plot(kind="bar", ax=axis, color="#4472C4")
-    axis.set(title="Average exam score by gender", xlabel="Gender", ylabel="Average exam score")
-    axis.tick_params(axis="x", rotation=0)
-    figure.tight_layout()
-    chart_columns[0].pyplot(figure)
-    plt.close(figure)
+    gender_scores = filtered.groupby("gender")["exam_score"].mean()
+    gender_scores.index = gender_scores.index.astype(str)
+    chart_columns[0].markdown("**Average exam score by gender**")
+    chart_columns[0].bar_chart(gender_scores)
 
     category_counts = filtered["performance_category"].value_counts(sort=False)
-    category_counts = category_counts[category_counts > 0]  # skip empty slices
-    figure, axis = plt.subplots()
-    axis.pie(
-        category_counts.values,
-        labels=category_counts.index.astype(str),
-        autopct="%1.1f%%",
-        startangle=90,
-    )
-    axis.set_title("Students by performance category")
-    figure.tight_layout()
-    chart_columns[1].pyplot(figure)
-    plt.close(figure)
+    category_counts.index = category_counts.index.astype(str)
+    chart_columns[1].markdown("**Students by performance category**")
+    chart_columns[1].bar_chart(category_counts)
 
+    # Row 2: score distribution and study hours vs exam score
     chart_columns = st.columns(2)
-    figure, axis = plt.subplots()
-    axis.hist(filtered["exam_score"], bins=10, color="#70AD47", edgecolor="white")
-    axis.set(title="Distribution of exam scores", xlabel="Exam score", ylabel="Number of students")
-    figure.tight_layout()
-    chart_columns[0].pyplot(figure)
-    plt.close(figure)
 
-    figure, axis = plt.subplots()
-    axis.scatter(filtered["hours_studied"], filtered["exam_score"], alpha=0.7, color="#ED7D31")
-    axis.set(title="Study hours and exam scores", xlabel="Hours studied", ylabel="Exam score")
-    figure.tight_layout()
-    chart_columns[1].pyplot(figure)
-    plt.close(figure)
+    counts, edges = np.histogram(filtered["exam_score"], bins=10)
+    labels = [f"{edges[i]:05.1f} - {edges[i + 1]:05.1f}" for i in range(len(counts))]
+    chart_columns[0].markdown("**Distribution of exam scores**")
+    chart_columns[0].bar_chart(pd.Series(counts, index=labels))
+
+    chart_columns[1].markdown("**Study hours and exam scores**")
+    chart_columns[1].scatter_chart(
+        filtered[["hours_studied", "exam_score"]],
+        x="hours_studied",
+        y="exam_score",
+    )
 
 
 def render_add_form(frame: pd.DataFrame) -> None:
@@ -426,3 +417,83 @@ def render_update_form(frame: pd.DataFrame) -> None:
 
     if submitted:
         values = (selected_id,) + tuple(fields[column] for column in STUDENT_COLUMNS[1:])
+        update_student(selected_id, values)
+        st.success(f"Student '{selected_id}' updated.")
+        st.rerun()
+
+
+def render_database_tools(frame: pd.DataFrame) -> None:
+    st.subheader("SQLite student records")
+    search_id = st.text_input("Search by student ID", key="search_student_id")
+    if search_id.strip():
+        matches = frame[frame["student_id"].astype(str) == search_id.strip()]
+        if matches.empty:
+            st.info(f"No student found with ID '{search_id.strip()}'.")
+        else:
+            show_table(matches)
+
+    show_table(frame)
+    if frame.empty:
+        st.info("Import the CSV before using student record management.")
+        return
+
+    add_tab, update_tab, delete_tab = st.tabs(["Create", "Update", "Delete"])
+    with add_tab:
+        render_add_form(frame)
+    with update_tab:
+        render_update_form(frame)
+    with delete_tab:
+        selected_id = st.selectbox(
+            "Student ID to delete", frame["student_id"].astype(str).tolist(), key="delete_student_id"
+        )
+        confirm = st.checkbox(f"Confirm deletion of student '{selected_id}'")
+        if st.button("Delete student", disabled=not confirm):
+            delete_student(selected_id)
+            st.success(f"Student '{selected_id}' deleted.")
+            st.rerun()
+
+
+def main() -> None:
+    st.set_page_config(page_title="Student Performance Analytics", layout="wide")
+    st.title("Student Performance Analytics and Management System")
+    initialize_database()
+
+    with st.sidebar:
+        st.header("CSV dataset")
+        uploaded_file = st.file_uploader("Upload the provided student CSV", type=["csv"])
+        prepared_frame: pd.DataFrame | None = None
+        missing_values: pd.Series | None = None
+        if uploaded_file is not None:
+            try:
+                prepared_frame, missing_values = prepare_csv(uploaded_file)
+            except (ValueError, pd.errors.ParserError, pd.errors.EmptyDataError, UnicodeDecodeError) as error:
+                st.error(f"Could not load the CSV: {error}")
+            else:
+                st.success(f"Loaded {len(prepared_frame)} student records.")
+                if st.button("Import CSV to database (replace existing records)"):
+                    try:
+                        import_records(prepared_frame)
+                    except sqlite3.Error as error:
+                        st.error(f"Database import failed: {error}")
+                    else:
+                        st.success("CSV records imported into SQLite.")
+                        st.rerun()
+
+    students = read_students()
+    if prepared_frame is not None:
+        if missing_values is not None:
+            st.markdown("**Missing values found in the uploaded CSV**")
+            show_table(missing_values.rename("Missing values").to_frame())
+        show_analysis(prepared_frame)
+    elif students.empty:
+        st.info("Upload the provided CSV in the sidebar to preview, analyze, and import student records.")
+    else:
+        show_analysis(students)
+
+    if not students.empty:
+        show_dashboard(students)
+    render_database_tools(students)
+
+
+if __name__ == "__main__":
+    main()
