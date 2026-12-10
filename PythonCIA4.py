@@ -452,4 +452,34 @@ def main() -> None:
         if uploaded_file is not None:
             try:
                 prepared_frame, missing_values = prepare_csv(uploaded_file)
-            except (ValueError, pd.errors.ParserError, pd.errors.EmptyDataError,
+            except (ValueError, pd.errors.ParserError, pd.errors.EmptyDataError, UnicodeDecodeError) as error:
+                st.error(f"Could not load the CSV: {error}")
+            else:
+                st.success(f"Loaded {len(prepared_frame)} student records.")
+                if st.button("Import CSV to database (replace existing records)"):
+                    try:
+                        import_records(prepared_frame)
+                    except sqlite3.Error as error:
+                        st.error(f"Database import failed: {error}")
+                    else:
+                        st.success("CSV records imported into SQLite.")
+                        st.rerun()
+
+    students = read_students()
+    if prepared_frame is not None:
+        if missing_values is not None:
+            st.markdown("**Missing values found in the uploaded CSV**")
+            show_table(missing_values.rename("Missing values").to_frame())
+        show_analysis(prepared_frame)
+    elif students.empty:
+        st.info("Upload the provided CSV in the sidebar to preview, analyze, and import student records.")
+    else:
+        show_analysis(students)
+
+    if not students.empty:
+        show_dashboard(students)
+    render_database_tools(students)
+
+
+if __name__ == "__main__":
+    main()
