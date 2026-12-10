@@ -7,7 +7,6 @@ from io import StringIO
 from pathlib import Path
 from typing import Iterator
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import streamlit as st
