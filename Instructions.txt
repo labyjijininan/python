@@ -1,0 +1,5 @@
+Instructions
+
+When the deployed app is opended, upload the CSV file in ""Upload"" option below "Upload the provided student CSV" from the sidebar
+student factors CSV is given in the repository, download and upload the file.
+Once the file is loaded, click on the Import CSV to database, once the file is loaded it will be by default selected all meters (high,low,medium) in performance dashboard so deselect them all to load raw 6607 student records.
